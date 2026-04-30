@@ -4,6 +4,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const os = require('node:os')
 const readline = require('node:readline')
+const { spawn } = require('node:child_process')
 
 const supportedModels = new Set([
   'gpt-image-2',
@@ -32,7 +33,7 @@ const parseArgs = (argv) => {
   const args = {
     model: 'gpt-image-2',
     size: undefined,
-    quality: 'auto',
+    quality: 'high',
     resolution: '2K',
     images: [],
     outputDir: 'generated-images',
@@ -181,16 +182,90 @@ const generateOpenai = async (args, auth) => {
   if (args.images.length) return editOpenai(args, auth)
 
   try {
-    return await generateOpenaiStream(args, auth)
+    return await generateOpenaiCurlStream(args, auth)
+  } catch (error) {
+    console.error(`curl 流式请求不可用，回退 Node fetch：${error.message}`)
+  }
+
+  try {
+    return await generateOpenaiFetchStream(args, auth)
   } catch (error) {
     if (!String(error.message || error).includes('terminated')) throw error
-    console.error('流式连接中断，自动重试非流式请求')
+    console.error('Node fetch 流式连接中断，自动重试非流式请求')
     return generateOpenaiJson(args, auth)
   }
 }
 
-const generateOpenaiStream = async (args, auth) => {
+const openaiGenerationBody = (args, stream) => ({
+  model: args.model,
+  prompt: args.prompt,
+  n: 1,
+  size: args.size,
+  quality: args.quality,
+  response_format: 'b64_json',
+  ...(stream ? { stream: true, partial_images: 1 } : {}),
+})
+
+const generateOpenaiCurlStream = async (args, auth) => new Promise((resolve, reject) => {
   console.error(`提交 OpenAI Images 文生图：${args.model}`)
+  const curl = spawn('curl', ['--http1.1', '--config', '-'], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+  })
+  const body = openaiGenerationBody(args, true)
+  const config = [
+    `url = ${JSON.stringify(`${auth.baseUrl}/v1/images/generations`)}`,
+    'request = "POST"',
+    `header = ${JSON.stringify(`Authorization: Bearer ${auth.apiKey}`)}`,
+    'header = "Accept: text/event-stream"',
+    'header = "Content-Type: application/json"',
+    `data = ${JSON.stringify(JSON.stringify(body))}`,
+    'no-buffer',
+    'silent',
+    'show-error',
+    'max-time = 300',
+  ].join('\n')
+
+  let lastPartial = null
+  let completed = null
+  let buffer = ''
+  let stderr = ''
+  const decoder = new TextDecoder()
+
+  curl.stdout.on('data', (chunk) => {
+    buffer += decoder.decode(chunk, { stream: true })
+    const chunks = buffer.split(/\r?\n\r?\n/)
+    buffer = chunks.pop() || ''
+    chunks.forEach((item) => parseSseChunk(item, (_event, data) => {
+      const result = readOpenaiPayload(data)
+      if (result.completed) completed = result.completed
+      if (result.partial) lastPartial = result.partial
+    }))
+  })
+
+  curl.stderr.on('data', (chunk) => {
+    stderr += chunk.toString()
+  })
+
+  curl.on('error', (error) => reject(error))
+  curl.on('close', (code) => {
+    if (buffer.trim()) {
+      parseSseChunk(buffer, (_event, data) => {
+        const result = readOpenaiPayload(data)
+        if (result.completed) completed = result.completed
+        if (result.partial) lastPartial = result.partial
+      })
+    }
+    if (completed || lastPartial) {
+      resolve(normalizeImageItems([completed || lastPartial]))
+      return
+    }
+    reject(new Error(`curl 退出码 ${code}${stderr ? `：${stderr.trim()}` : ''}`))
+  })
+
+  curl.stdin.end(`${config}\n`)
+})
+
+const generateOpenaiFetchStream = async (args, auth) => {
   const response = await request(`${auth.baseUrl}/v1/images/generations`, {
     method: 'POST',
     headers: {
@@ -198,16 +273,7 @@ const generateOpenaiStream = async (args, auth) => {
       Accept: 'text/event-stream',
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({
-      model: args.model,
-      prompt: args.prompt,
-      n: 1,
-      size: args.size,
-      quality: args.quality,
-      response_format: 'b64_json',
-      stream: true,
-      partial_images: 1,
-    }),
+    body: JSON.stringify(openaiGenerationBody(args, true)),
   })
 
   const contentType = response.headers.get('content-type') || ''
@@ -223,14 +289,7 @@ const generateOpenaiJson = async (args, auth) => {
       Authorization: `Bearer ${auth.apiKey}`,
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({
-      model: args.model,
-      prompt: args.prompt,
-      n: 1,
-      size: args.size,
-      quality: args.quality,
-      response_format: 'b64_json',
-    }),
+    body: JSON.stringify(openaiGenerationBody(args, false)),
   })
 
   const payload = await response.json()
@@ -289,17 +348,24 @@ const readOpenaiStream = async (response) => {
   let completed = null
   try {
     await readSse(response, (_event, data) => {
-      const payload = JSON.parse(data)
-      if (payload.error) throw new Error(typeof payload.error === 'string' ? payload.error : payload.error.message)
-      if (payload.type === 'image_generation.completed' || payload.b64_json) completed = payload
-      if (payload.type === 'image_generation.partial_image') lastPartial = payload
-      if (Array.isArray(payload.data)) completed = payload.data[0]
+      const result = readOpenaiPayload(data)
+      if (result.completed) completed = result.completed
+      if (result.partial) lastPartial = result.partial
     })
   } catch (error) {
     if (!completed && !lastPartial) throw error
     console.error('流式连接异常结束，使用已收到的图片结果')
   }
   return normalizeImageItems([completed || lastPartial].filter(Boolean))
+}
+
+const readOpenaiPayload = (data) => {
+  const payload = JSON.parse(data)
+  if (payload.error) throw new Error(typeof payload.error === 'string' ? payload.error : payload.error.message)
+  if (Array.isArray(payload.data)) return { completed: payload.data[0] }
+  if (payload.type === 'image_generation.partial_image') return { partial: payload }
+  if (payload.type === 'image_generation.completed' || payload.b64_json) return { completed: payload }
+  return {}
 }
 
 const readGeminiStream = async (response) => {
