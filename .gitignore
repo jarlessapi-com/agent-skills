@@ -1,0 +1,15 @@
+# local secrets
+.jarlessapi/
+config.json
+*.env
+.env*
+
+# generated outputs
+generated-images/
+output/
+tmp/
+
+# dependencies and caches
+node_modules/
+.DS_Store
+
