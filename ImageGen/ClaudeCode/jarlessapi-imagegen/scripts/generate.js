@@ -4,7 +4,6 @@ const fs = require('node:fs')
 const path = require('node:path')
 const os = require('node:os')
 const readline = require('node:readline')
-const { spawn } = require('node:child_process')
 
 const supportedModels = new Set([
   'gpt-image-2',
@@ -67,7 +66,7 @@ const parseArgs = (argv) => {
     console.error('当前 Gemini 图片模型不处理参考图，已自动切换到 gpt-image-2')
     args.model = 'gpt-image-2'
   }
-  if (!args.size) args.size = args.model === 'gpt-image-2' ? '1024x1024' : '1:1'
+  if (!args.size) args.size = args.model === 'gpt-image-2' ? '1024x1024' : 'auto'
   return args
 }
 
@@ -180,20 +179,7 @@ const readError = async (response) => {
 
 const generateOpenai = async (args, auth) => {
   if (args.images.length) return editOpenai(args, auth)
-
-  try {
-    return await generateOpenaiCurlStream(args, auth)
-  } catch (error) {
-    console.error(`curl 流式请求不可用，回退 Node fetch：${error.message}`)
-  }
-
-  try {
-    return await generateOpenaiFetchStream(args, auth)
-  } catch (error) {
-    if (!String(error.message || error).includes('terminated')) throw error
-    console.error('Node fetch 流式连接中断，自动重试非流式请求')
-    return generateOpenaiJson(args, auth)
-  }
+  return generateOpenaiFetchStream(args, auth)
 }
 
 const openaiGenerationBody = (args, stream) => ({
@@ -206,66 +192,8 @@ const openaiGenerationBody = (args, stream) => ({
   ...(stream ? { stream: true, partial_images: 1 } : {}),
 })
 
-const generateOpenaiCurlStream = async (args, auth) => new Promise((resolve, reject) => {
-  console.error(`提交 OpenAI Images 文生图：${args.model}`)
-  const curl = spawn('curl', ['--http1.1', '--config', '-'], {
-    stdio: ['pipe', 'pipe', 'pipe'],
-  })
-  const body = openaiGenerationBody(args, true)
-  const config = [
-    `url = ${JSON.stringify(`${auth.baseUrl}/v1/images/generations`)}`,
-    'request = "POST"',
-    `header = ${JSON.stringify(`Authorization: Bearer ${auth.apiKey}`)}`,
-    'header = "Accept: text/event-stream"',
-    'header = "Content-Type: application/json"',
-    `data = ${JSON.stringify(JSON.stringify(body))}`,
-    'no-buffer',
-    'silent',
-    'show-error',
-    'max-time = 300',
-  ].join('\n')
-
-  let lastPartial = null
-  let completed = null
-  let buffer = ''
-  let stderr = ''
-  const decoder = new TextDecoder()
-
-  curl.stdout.on('data', (chunk) => {
-    buffer += decoder.decode(chunk, { stream: true })
-    const chunks = buffer.split(/\r?\n\r?\n/)
-    buffer = chunks.pop() || ''
-    chunks.forEach((item) => parseSseChunk(item, (_event, data) => {
-      const result = readOpenaiPayload(data)
-      if (result.completed) completed = result.completed
-      if (result.partial) lastPartial = result.partial
-    }))
-  })
-
-  curl.stderr.on('data', (chunk) => {
-    stderr += chunk.toString()
-  })
-
-  curl.on('error', (error) => reject(error))
-  curl.on('close', (code) => {
-    if (buffer.trim()) {
-      parseSseChunk(buffer, (_event, data) => {
-        const result = readOpenaiPayload(data)
-        if (result.completed) completed = result.completed
-        if (result.partial) lastPartial = result.partial
-      })
-    }
-    if (completed || lastPartial) {
-      resolve(normalizeImageItems([completed || lastPartial]))
-      return
-    }
-    reject(new Error(`curl 退出码 ${code}${stderr ? `：${stderr.trim()}` : ''}`))
-  })
-
-  curl.stdin.end(`${config}\n`)
-})
-
 const generateOpenaiFetchStream = async (args, auth) => {
+  console.error(`提交 OpenAI Images 流式文生图：${args.model}`)
   const response = await request(`${auth.baseUrl}/v1/images/generations`, {
     method: 'POST',
     headers: {
@@ -276,24 +204,7 @@ const generateOpenaiFetchStream = async (args, auth) => {
     body: JSON.stringify(openaiGenerationBody(args, true)),
   })
 
-  const contentType = response.headers.get('content-type') || ''
-  if (contentType.includes('text/event-stream')) return readOpenaiStream(response)
-  const payload = await response.json()
-  return normalizeImageItems(payload.data)
-}
-
-const generateOpenaiJson = async (args, auth) => {
-  const response = await request(`${auth.baseUrl}/v1/images/generations`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${auth.apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(openaiGenerationBody(args, false)),
-  })
-
-  const payload = await response.json()
-  return normalizeImageItems(payload.data)
+  return readOpenaiStream(response)
 }
 
 const editOpenai = async (args, auth) => {

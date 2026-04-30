@@ -26,12 +26,11 @@ description: 使用 JarlessAPI/sub2api 图片接口生成或编辑图片。适�
 首次使用时由代理完成检查和配置，不要让用户手写 JSON 或自己判断目录。
 
 1. 运行 `node -v` 检查 Node.js。失败时只需要告诉用户安装 Node.js 18 或更高版本。
-2. 运行 `curl --version` 检查 curl。`gpt-image-2` 文生图会优先使用 `curl --http1.1 --no-buffer` 处理 SSE；如果 curl 不存在，脚本会回退到 Node fetch。
-3. 检测操作系统和配置路径。
-4. 检查配置文件是否已有对应 Key。
-5. 缺 Key 时，只向用户索要两项敏感信息：`gpt-image-2 Key` 和 `Gemini 图片 Key`。如果用户只想测其中一个模型，可以只提供对应 Key。
-6. 由代理运行 `node "<skill-dir>/scripts/generate.js" init`，在交互提示中填入用户提供的 Key。
-7. 配置完成后直接继续执行用户的生图请求。
+2. 检测操作系统和配置路径。
+3. 检查配置文件是否已有对应 Key。
+4. 缺 Key 时，只向用户索要两项敏感信息：`gpt-image-2 Key` 和 `Gemini 图片 Key`。如果用户只想测其中一个模型，可以只提供对应 Key。
+5. 由代理运行 `node "<skill-dir>/scripts/generate.js" init`，在交互提示中填入用户提供的 Key。
+6. 配置完成后直接继续执行用户的生图请求。
 
 配置路径：
 
@@ -87,7 +86,7 @@ node "<skill-dir>/scripts/generate.js" \
   --quality "high"
 ```
 
-脚本会读取配置、调用接口、解析 SSE 或 JSON 响应，并把图片保存到当前目录的 `generated-images/`。`gpt-image-2` 文生图优先走 curl HTTP/1.1 SSE，以减少 Node fetch/HTTP2 长连接异常断开；结果文件路径输出到 stdout，进度和状态输出到 stderr。
+脚本会读取配置、调用接口、解析 SSE 响应，并把图片保存到当前目录的 `generated-images/`。`gpt-image-2` 文生图按网页版实现走 Node fetch SSE；结果文件路径输出到 stdout，进度和状态输出到 stderr。
 
 ## 参数
 
@@ -95,7 +94,7 @@ node "<skill-dir>/scripts/generate.js" \
 |---|---|---|
 | `--prompt` | 必填 | 图片提示词 |
 | `--model` | `gpt-image-2` | 支持 `gpt-image-2`、`gemini-2.5-flash-image`、`gemini-3.0-flash-image`、`gemini-3.1-flash-image` |
-| `--size` | `1024x1024` | OpenAI Images 使用尺寸，如 `1024x1024`、`1536x1024`；Gemini 使用比例，如 `1:1`、`16:9`、`9:16` |
+| `--size` | OpenAI `1024x1024`，Gemini `auto` | OpenAI Images 使用尺寸，如 `1024x1024`、`1536x1024`；Gemini 使用比例，如 `auto`、`1:1`、`16:9`、`9:16` |
 | `--quality` | `high` | OpenAI Images 质量：`auto`、`high`、`medium`、`low` |
 | `--resolution` | `2K` | Gemini 图片尺寸：`1K`、`2K`、`4K` |
 | `--image` | 无 | 参考图，可重复传入。支持本地文件、HTTP/HTTPS URL、`data:image/*;base64,...` |
