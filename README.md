@@ -1,17 +1,39 @@
 # JarlessAPI Agent Skills
 
-这是 JarlessAPI/sub2api 的 Agent skill 合集，用于把图片、视频、音频等能力封装成可被 Codex、Claude Code 等编码代理直接调用的工具。
+这是 JarlessAPI/sub2api 的 Agent skill 合集仓库。仓库按能力分组，每个能力下面再区分不同 Agent 平台，方便后续继续添加图片、视频、音频、文档同步、后台排查等专用 skill。
 
-当前包含：
+## 目录结构
 
-- `codex/jarlessapi-imagegen`：Codex 版图片生成 skill
-- `ClaudeCode/jarlessapi-imagegen`：Claude Code 版图片生成 skill
+```text
+jarlessapi-agent-skills/
+├── ImageGen/
+│   ├── README.md
+│   ├── codex/
+│   │   └── jarlessapi-imagegen/
+│   └── ClaudeCode/
+│       └── jarlessapi-imagegen/
+└── README.md
+```
 
-## 安装 Codex 版
+后续可以继续扩展：
+
+```text
+VideoGen/
+AudioGen/
+DocSync/
+AdminDebug/
+```
+
+## 当前能力
+
+- `ImageGen/codex/jarlessapi-imagegen`：Codex 版图片生成 skill
+- `ImageGen/ClaudeCode/jarlessapi-imagegen`：Claude Code 版图片生成 skill
+
+## 安装 Codex 图片生成 skill
 
 ```bash
 mkdir -p ~/.codex/skills
-cp -R codex/jarlessapi-imagegen ~/.codex/skills/
+cp -R ImageGen/codex/jarlessapi-imagegen ~/.codex/skills/
 ```
 
 重启 Codex 后使用：
@@ -20,24 +42,24 @@ cp -R codex/jarlessapi-imagegen ~/.codex/skills/
 $jarlessapi-imagegen 用 gpt-image-2 生成一张赛博朋克长安城夜景
 ```
 
-## 安装 Claude Code 版
+## 安装 Claude Code 图片生成 skill
 
 ```bash
 mkdir -p ~/.claude/skills
-cp -R ClaudeCode/jarlessapi-imagegen ~/.claude/skills/
+cp -R ImageGen/ClaudeCode/jarlessapi-imagegen ~/.claude/skills/
 ```
-
-如果使用支持远程安装的 Claude Code，也可以从 GitHub 仓库安装对应目录。
 
 ## 首次配置
 
-两个版本共用本机配置：
+两个平台版本共用本机配置。
+
+Codex 版：
 
 ```bash
 node ~/.codex/skills/jarlessapi-imagegen/scripts/generate.js init
 ```
 
-或 Claude Code 版：
+Claude Code 版：
 
 ```bash
 node ~/.claude/skills/jarlessapi-imagegen/scripts/generate.js init
