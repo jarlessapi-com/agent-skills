@@ -58,7 +58,7 @@ node "<skill-dir>/scripts/generate.js" \
   --quality "high"
 ```
 
-脚本会读取配置、调用接口、解析 SSE 响应，并把图片保存到当前目录的 `generated-images/`。`gpt-image-2` 文生图按网页版实现走 Node fetch SSE；结果文件路径输出到 stdout，进度和状态输出到 stderr。
+脚本会读取配置、调用接口、解析 SSE 响应，并把图片保存到当前目录的 `generated-images/`。`gpt-image-2` 文生图走流式 SSE：响应头超时 300 秒，SSE 总超时 900 秒、空闲超时 300 秒；只有 `image_generation.completed` / `image_edit.completed` 才算成功，`partial_image` 仅作为预览进度，不会作为最终图片保存。结果文件路径输出到 stdout，进度和状态输出到 stderr。
 
 ## 参数
 
@@ -105,4 +105,4 @@ node "<skill-dir>/scripts/generate.js" \
 - 不输出完整 API Key。
 - 不把生成图片、参考图、API Key 写入 Git 跟踪文件，除非用户明确要求保存某个产物。
 - API Key 只能放在本机 `~/.jarlessapi/config.json` 或环境变量中。
-- 真实接口超时按项目约定至少 300 秒。
+- 真实接口响应头超时至少 300 秒；OpenAI/Gemini 流式读取总超时 900 秒、空闲超时 300 秒。

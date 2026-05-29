@@ -86,7 +86,7 @@ node "<skill-dir>/scripts/generate.js" \
   --quality "high"
 ```
 
-脚本会读取配置、调用接口、解析 SSE 响应，并把图片保存到当前目录的 `generated-images/`。`gpt-image-2` 文生图按网页版实现走 Node fetch SSE；结果文件路径输出到 stdout，进度和状态输出到 stderr。
+脚本会读取配置、调用接口、解析 SSE 响应，并把图片保存到当前目录的 `generated-images/`。`gpt-image-2` 文生图走流式 SSE：响应头超时 300 秒，SSE 总超时 900 秒、空闲超时 300 秒；只有 `image_generation.completed` / `image_edit.completed` 才算成功，`partial_image` 仅作为预览进度，不会作为最终图片保存。结果文件路径输出到 stdout，进度和状态输出到 stderr。
 
 ## 参数
 
@@ -134,7 +134,7 @@ node "<skill-dir>/scripts/generate.js" \
 
 1. 先读 `docs/sub2api-contract.md` 和 `src/api/image.ts`，确认当前真实契约。
 2. 模型列表和参数选项以 `src/config/models.ts` 为准。
-3. OpenAI Images 文生图走 `/v1/images/generations`，优先 SSE `image_generation.completed`，缺失时退回最后一张 partial。
+3. OpenAI Images 文生图走 `/v1/images/generations` 流式 SSE，必须收到 `image_generation.completed` 才算成功；`image_generation.partial_image` 只作为预览，连接结束或异常时不得退回 partial 当最终图。
 4. OpenAI Images 图生图走 `/v1/images/edits`，单图字段 `image`，多图字段 `image[0]` 到 `image[15]`。
 5. Gemini 图片走 `/v1beta/models/<model>:streamGenerateContent?alt=sse`，读取 `inlineData.data`。
 6. 错误分类保持在 `src/utils/error.ts`，不要把 fetch/axios 请求直接散落到组件里。
@@ -145,4 +145,4 @@ node "<skill-dir>/scripts/generate.js" \
 - 不输出完整 API Key；日志中只允许显示尾号或不显示。
 - 不把生成图片、参考图、API Key 写入 Git 跟踪文件，除非用户明确要求保存某个产物。
 - 排查 Nginx 或代理时，确认 `Authorization` 不进入 access log。
-- 真实接口超时按项目约定至少 300 秒，Draw 任务轮询最多 900 秒。
+- 真实接口响应头超时至少 300 秒；OpenAI/Gemini 流式读取总超时 900 秒、空闲超时 300 秒；Draw 任务轮询最多 900 秒。

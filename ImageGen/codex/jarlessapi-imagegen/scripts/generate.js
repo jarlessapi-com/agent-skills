@@ -13,6 +13,9 @@ const supportedModels = new Set([
 ])
 const defaultBaseUrl = 'https://jarlessapi.com'
 const maxImages = 16
+const requestHeaderTimeoutMs = 300_000
+const streamTotalTimeoutMs = 900_000
+const streamIdleTimeoutMs = 300_000
 
 const usage = () => {
   console.error([
@@ -153,9 +156,9 @@ const runInit = async () => {
   console.log(filePath)
 }
 
-const request = async (url, options) => {
+const request = async (url, options, timeoutMs = requestHeaderTimeoutMs) => {
   const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), 300_000)
+  const timeout = setTimeout(() => controller.abort(), timeoutMs)
   try {
     const response = await fetch(url, { ...options, signal: controller.signal })
     if (!response.ok) throw new Error(await readError(response))
@@ -255,27 +258,35 @@ const generateGemini = async (args, auth) => {
 }
 
 const readOpenaiStream = async (response) => {
-  let lastPartial = null
-  let completed = null
-  try {
-    await readSse(response, (_event, data) => {
-      const result = readOpenaiPayload(data)
-      if (result.completed) completed = result.completed
-      if (result.partial) lastPartial = result.partial
-    })
-  } catch (error) {
-    if (!completed && !lastPartial) throw error
-    console.error('流式连接异常结束，使用已收到的图片结果')
+  const completed = []
+  let partialCount = 0
+
+  await readSse(response, (event, data) => {
+    const result = readOpenaiPayload(event, data)
+    if (result.completed?.length) completed.push(...result.completed)
+    if (result.partial) {
+      partialCount += 1
+      console.error(`收到 OpenAI Images 预览图 #${partialCount}，继续等待最终完成事件...`)
+    }
+  })
+
+  if (!completed.length) {
+    throw new Error('OpenAI Images 流式任务未完成：未收到 image_generation.completed')
   }
-  return normalizeImageItems([completed || lastPartial].filter(Boolean))
+  return normalizeImageItems(completed)
 }
 
-const readOpenaiPayload = (data) => {
+const readOpenaiPayload = (event, data) => {
   const payload = JSON.parse(data)
   if (payload.error) throw new Error(typeof payload.error === 'string' ? payload.error : payload.error.message)
-  if (Array.isArray(payload.data)) return { completed: payload.data[0] }
-  if (payload.type === 'image_generation.partial_image') return { partial: payload }
-  if (payload.type === 'image_generation.completed' || payload.b64_json) return { completed: payload }
+  const responseError = payload.response?.error?.message
+  if (responseError) throw new Error(responseError)
+  if (Array.isArray(payload.data)) return { completed: payload.data.filter(Boolean) }
+  if (event === 'image_generation.partial_image' || event === 'image_edit.partial_image') return { partial: payload }
+  if (payload.type === 'image_generation.partial_image' || payload.type === 'image_edit.partial_image') return { partial: payload }
+  if (event === 'image_generation.completed' || event === 'image_edit.completed') return { completed: [payload] }
+  if (payload.type === 'image_generation.completed' || payload.type === 'image_edit.completed') return { completed: [payload] }
+  if (!payload.type && (payload.b64_json || payload.url)) return { completed: [payload] }
   return {}
 }
 
@@ -297,20 +308,58 @@ const readGeminiStream = async (response) => {
   return normalizeImageItems(items)
 }
 
-const readSse = async (response, onEvent) => {
+const readSse = async (response, onEvent, options = {}) => {
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
+  const totalTimeoutMs = options.totalTimeoutMs ?? streamTotalTimeoutMs
+  const idleTimeoutMs = options.idleTimeoutMs ?? streamIdleTimeoutMs
+  const startedAt = Date.now()
+  let lastReadAt = startedAt
 
-  while (true) {
-    const { value, done } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-    const chunks = buffer.split(/\r?\n\r?\n/)
-    buffer = chunks.pop() || ''
-    chunks.forEach((chunk) => parseSseChunk(chunk, onEvent))
+  try {
+    while (true) {
+      const { value, done } = await readStreamChunk(reader, startedAt, lastReadAt, totalTimeoutMs, idleTimeoutMs)
+      if (done) break
+      if (value?.length) lastReadAt = Date.now()
+      buffer += decoder.decode(value, { stream: true })
+      const chunks = buffer.split(/\r?\n\r?\n/)
+      buffer = chunks.pop() || ''
+      chunks.forEach((chunk) => parseSseChunk(chunk, onEvent))
+    }
+  } catch (error) {
+    await reader.cancel().catch(() => {})
+    throw error
+  } finally {
+    reader.releaseLock()
   }
   if (buffer.trim()) parseSseChunk(buffer, onEvent)
+}
+
+const readStreamChunk = async (reader, startedAt, lastReadAt, totalTimeoutMs, idleTimeoutMs) => {
+  const now = Date.now()
+  const totalRemaining = totalTimeoutMs > 0 ? totalTimeoutMs - (now - startedAt) : Number.POSITIVE_INFINITY
+  const idleRemaining = idleTimeoutMs > 0 ? idleTimeoutMs - (now - lastReadAt) : Number.POSITIVE_INFINITY
+  if (totalRemaining <= 0) throw new Error(`流式响应超过 ${Math.round(totalTimeoutMs / 1000)} 秒仍未完成`)
+  if (idleRemaining <= 0) throw new Error(`流式响应超过 ${Math.round(idleTimeoutMs / 1000)} 秒没有新数据`)
+
+  const timeoutMs = Math.min(totalRemaining, idleRemaining)
+  if (!Number.isFinite(timeoutMs)) return reader.read()
+  const reason = idleRemaining <= totalRemaining
+    ? `流式响应超过 ${Math.round(idleTimeoutMs / 1000)} 秒没有新数据`
+    : `流式响应超过 ${Math.round(totalTimeoutMs / 1000)} 秒仍未完成`
+
+  let timeout
+  try {
+    return await Promise.race([
+      reader.read(),
+      new Promise((_, reject) => {
+        timeout = setTimeout(() => reject(new Error(reason)), timeoutMs)
+      }),
+    ])
+  } finally {
+    clearTimeout(timeout)
+  }
 }
 
 const parseSseChunk = (chunk, onEvent) => {
