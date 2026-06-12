@@ -8,14 +8,14 @@ const readline = require('node:readline')
 const supportedModels = new Set([
   'gpt-image-2',
   'gemini-2.5-flash-image',
-  'gemini-3.0-flash-image',
+  'gemini-3.0-pro-image',
   'gemini-3.1-flash-image',
 ])
 const defaultBaseUrl = 'https://jarlessapi.com'
 const maxImages = 16
-const requestHeaderTimeoutMs = 300_000
-const streamTotalTimeoutMs = 900_000
-const streamIdleTimeoutMs = 300_000
+const requestTimeoutMs = 300_000
+const imageTaskTimeoutMs = 900_000
+const pollIntervalMs = 2_500
 
 const usage = () => {
   console.error([
@@ -30,6 +30,8 @@ const usage = () => {
 }
 
 const configPath = () => path.join(os.homedir(), '.jarlessapi', 'config.json')
+
+const isGeminiModel = (model) => model.startsWith('gemini-')
 
 const parseArgs = (argv) => {
   const args = {
@@ -65,11 +67,7 @@ const parseArgs = (argv) => {
   if (!args.prompt) throw new Error('缺少 --prompt')
   if (!supportedModels.has(args.model)) throw new Error(`不支持的模型：${args.model}`)
   if (args.images.length > maxImages) throw new Error(`参考图最多 ${maxImages} 张`)
-  if (args.images.length && args.model !== 'gpt-image-2') {
-    console.error('当前 Gemini 图片模型不处理参考图，已自动切换到 gpt-image-2')
-    args.model = 'gpt-image-2'
-  }
-  if (!args.size) args.size = args.model === 'gpt-image-2' ? '1024x1024' : 'auto'
+  if (!args.size) args.size = isGeminiModel(args.model) ? 'auto' : '1024x1024'
   return args
 }
 
@@ -81,12 +79,12 @@ const readConfig = () => {
 
 const getAuth = (args) => {
   const config = readConfig()
-  const isOpenaiImages = args.model === 'gpt-image-2'
-  const apiKey = isOpenaiImages
-    ? process.env.JARLESSAPI_OPENAI_API_KEY || config.openai_api_key || process.env.JARLESSAPI_API_KEY || config.api_key
-    : process.env.JARLESSAPI_GEMINI_API_KEY || config.gemini_api_key || process.env.JARLESSAPI_API_KEY || config.api_key
+  const isGemini = isGeminiModel(args.model)
+  const apiKey = isGemini
+    ? process.env.JARLESSAPI_GEMINI_API_KEY || config.gemini_api_key || process.env.JARLESSAPI_API_KEY || config.api_key
+    : process.env.JARLESSAPI_OPENAI_API_KEY || config.openai_api_key || process.env.JARLESSAPI_API_KEY || config.api_key
   if (!apiKey) {
-    const keyName = isOpenaiImages ? 'openai_api_key 或 JARLESSAPI_OPENAI_API_KEY' : 'gemini_api_key 或 JARLESSAPI_GEMINI_API_KEY'
+    const keyName = isGemini ? 'gemini_api_key 或 JARLESSAPI_GEMINI_API_KEY' : 'openai_api_key 或 JARLESSAPI_OPENAI_API_KEY'
     throw new Error(`缺少 ${keyName}，请先运行：node ${__filename} init`)
   }
   return { apiKey, baseUrl: defaultBaseUrl }
@@ -156,7 +154,7 @@ const runInit = async () => {
   console.log(filePath)
 }
 
-const request = async (url, options, timeoutMs = requestHeaderTimeoutMs) => {
+const request = async (url, options, timeoutMs = requestTimeoutMs) => {
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), timeoutMs)
   try {
@@ -181,44 +179,43 @@ const readError = async (response) => {
 }
 
 const generateOpenai = async (args, auth) => {
-  if (args.images.length) return editOpenai(args, auth)
-  return generateOpenaiFetchStream(args, auth)
+  const task = args.images.length ? await createOpenaiEditTask(args, auth) : await createOpenaiGenerationTask(args, auth)
+  return pollImageTask(auth, 'openai-images', task)
 }
 
-const openaiGenerationBody = (args, stream) => ({
-  model: args.model,
-  prompt: args.prompt,
-  n: 1,
-  size: args.size,
-  quality: args.quality,
-  response_format: 'b64_json',
-  ...(stream ? { stream: true, partial_images: 1 } : {}),
-})
-
-const generateOpenaiFetchStream = async (args, auth) => {
-  console.error(`提交 OpenAI Images 流式文生图：${args.model}`)
+const createOpenaiGenerationTask = async (args, auth) => {
+  console.error(`提交 OpenAI Images 异步文生图任务：${args.model}`)
   const response = await request(`${auth.baseUrl}/v1/images/generations`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${auth.apiKey}`,
-      Accept: 'text/event-stream',
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify(openaiGenerationBody(args, true)),
+    body: JSON.stringify({
+      model: args.model,
+      prompt: args.prompt,
+      n: 1,
+      size: args.size,
+      quality: args.quality,
+      response_format: 'url',
+      stream: false,
+      sub2api_async: true,
+    }),
   })
-
-  return readOpenaiStream(response)
+  return ensureImageTask(await response.json())
 }
 
-const editOpenai = async (args, auth) => {
-  console.error(`提交 OpenAI Images 图生图：${args.images.length} 张参考图`)
+const createOpenaiEditTask = async (args, auth) => {
+  console.error(`提交 OpenAI Images 异步图生图任务：${args.images.length} 张参考图`)
   const form = new FormData()
   form.append('model', args.model)
   form.append('prompt', args.prompt)
   form.append('n', '1')
   form.append('size', args.size)
   form.append('quality', args.quality)
-  form.append('response_format', 'b64_json')
+  form.append('response_format', 'url')
+  form.append('stream', 'false')
+  form.append('sub2api_async', 'true')
 
   const files = await Promise.all(args.images.map((item) => imageToBlob(item)))
   files.forEach((item, index) => {
@@ -230,21 +227,24 @@ const editOpenai = async (args, auth) => {
     headers: { Authorization: `Bearer ${auth.apiKey}` },
     body: form,
   })
-  const payload = await response.json()
-  return normalizeImageItems(payload.data)
+  return ensureImageTask(await response.json())
 }
 
 const generateGemini = async (args, auth) => {
-  console.error(`提交 Gemini 图片流式生成：${args.model}`)
-  const response = await request(`${auth.baseUrl}/v1beta/models/${encodeURIComponent(args.model)}:streamGenerateContent?alt=sse`, {
+  console.error(`提交 Gemini v1beta 异步图片任务：${args.model}`)
+  const response = await request(`${auth.baseUrl}/v1beta/models/${encodeURIComponent(args.model)}:generateContent?sub2api_async=true`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${auth.apiKey}`,
-      Accept: 'text/event-stream',
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
-      contents: [{ role: 'user', parts: [{ text: args.prompt }] }],
+      contents: [
+        {
+          role: 'user',
+          parts: await buildGeminiParts(args),
+        },
+      ],
       generationConfig: {
         responseModalities: ['IMAGE'],
         imageConfig: {
@@ -252,128 +252,69 @@ const generateGemini = async (args, auth) => {
           imageSize: args.resolution,
         },
       },
+      sub2api_async: true,
     }),
   })
-  return readGeminiStream(response)
+  return pollImageTask(auth, 'gemini-v1beta', ensureImageTask(await response.json()))
 }
 
-const readOpenaiStream = async (response) => {
-  const completed = []
-  let partialCount = 0
-
-  await readSse(response, (event, data) => {
-    const result = readOpenaiPayload(event, data)
-    if (result.completed?.length) completed.push(...result.completed)
-    if (result.partial) {
-      partialCount += 1
-      console.error(`收到 OpenAI Images 预览图 #${partialCount}，继续等待最终完成事件...`)
+const buildGeminiParts = async (args) => {
+  const imageParts = await Promise.all(args.images.map(async (source) => {
+    const item = await imageToBlob(source)
+    return {
+      inlineData: {
+        mimeType: item.blob.type || 'image/png',
+        data: await blobToBase64(item.blob),
+      },
     }
-  })
-
-  if (!completed.length) {
-    throw new Error('OpenAI Images 流式任务未完成：未收到 image_generation.completed')
-  }
-  return normalizeImageItems(completed)
+  }))
+  return [{ text: args.prompt }, ...imageParts]
 }
 
-const readOpenaiPayload = (event, data) => {
-  const payload = JSON.parse(data)
-  if (payload.error) throw new Error(typeof payload.error === 'string' ? payload.error : payload.error.message)
-  const responseError = payload.response?.error?.message
-  if (responseError) throw new Error(responseError)
-  if (Array.isArray(payload.data)) return { completed: payload.data.filter(Boolean) }
-  if (event === 'image_generation.partial_image' || event === 'image_edit.partial_image') return { partial: payload }
-  if (payload.type === 'image_generation.partial_image' || payload.type === 'image_edit.partial_image') return { partial: payload }
-  if (event === 'image_generation.completed' || event === 'image_edit.completed') return { completed: [payload] }
-  if (payload.type === 'image_generation.completed' || payload.type === 'image_edit.completed') return { completed: [payload] }
-  if (!payload.type && (payload.b64_json || payload.url)) return { completed: [payload] }
-  return {}
+const ensureImageTask = (payload) => {
+  if (payload?.object === 'image.task' || (payload?.id && payload?.status)) return payload
+  throw new Error('接口未返回异步图片任务')
 }
 
-const readGeminiStream = async (response) => {
-  const items = []
-  await readSse(response, (_event, data) => {
-    const payload = JSON.parse(data)
-    if (payload.error) throw new Error(payload.error.message || JSON.stringify(payload.error))
-    const parts = payload.candidates?.flatMap((candidate) => candidate.content?.parts || []) || []
-    parts.forEach((part) => {
-      if (part.inlineData?.data) {
-        items.push({
-          b64_json: part.inlineData.data,
-          output_format: part.inlineData.mimeType || 'image/png',
-        })
-      }
-    })
-  })
-  return normalizeImageItems(items)
-}
-
-const readSse = async (response, onEvent, options = {}) => {
-  const reader = response.body.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ''
-  const totalTimeoutMs = options.totalTimeoutMs ?? streamTotalTimeoutMs
-  const idleTimeoutMs = options.idleTimeoutMs ?? streamIdleTimeoutMs
+const pollImageTask = async (auth, protocol, task) => {
   const startedAt = Date.now()
-  let lastReadAt = startedAt
+  let current = task
+  let lastLogKey = ''
 
-  try {
-    while (true) {
-      const { value, done } = await readStreamChunk(reader, startedAt, lastReadAt, totalTimeoutMs, idleTimeoutMs)
-      if (done) break
-      if (value?.length) lastReadAt = Date.now()
-      buffer += decoder.decode(value, { stream: true })
-      const chunks = buffer.split(/\r?\n\r?\n/)
-      buffer = chunks.pop() || ''
-      chunks.forEach((chunk) => parseSseChunk(chunk, onEvent))
+  while (Date.now() - startedAt < imageTaskTimeoutMs) {
+    const logKey = `${current.status}:${current.progress ?? ''}`
+    if (logKey !== lastLogKey) {
+      const progress = current.progress === undefined ? '' : ` ${current.progress}%`
+      console.error(`图片任务 ${current.id}：${current.status}${progress}`)
+      lastLogKey = logKey
     }
-  } catch (error) {
-    await reader.cancel().catch(() => {})
-    throw error
-  } finally {
-    reader.releaseLock()
+
+    if (current.status === 'succeeded') return normalizeImageItems(current.data)
+    if (current.status === 'failed' || current.status === 'canceled') {
+      throw new Error(current.error?.message || `图片任务${current.status === 'failed' ? '失败' : '已取消'}`)
+    }
+
+    await wait(pollIntervalMs)
+    current = await getImageTask(auth, protocol, current.id)
   }
-  if (buffer.trim()) parseSseChunk(buffer, onEvent)
+
+  throw new Error(`图片任务轮询超过 ${Math.round(imageTaskTimeoutMs / 1000)} 秒仍未完成`)
 }
 
-const readStreamChunk = async (reader, startedAt, lastReadAt, totalTimeoutMs, idleTimeoutMs) => {
-  const now = Date.now()
-  const totalRemaining = totalTimeoutMs > 0 ? totalTimeoutMs - (now - startedAt) : Number.POSITIVE_INFINITY
-  const idleRemaining = idleTimeoutMs > 0 ? idleTimeoutMs - (now - lastReadAt) : Number.POSITIVE_INFINITY
-  if (totalRemaining <= 0) throw new Error(`流式响应超过 ${Math.round(totalTimeoutMs / 1000)} 秒仍未完成`)
-  if (idleRemaining <= 0) throw new Error(`流式响应超过 ${Math.round(idleTimeoutMs / 1000)} 秒没有新数据`)
-
-  const timeoutMs = Math.min(totalRemaining, idleRemaining)
-  if (!Number.isFinite(timeoutMs)) return reader.read()
-  const reason = idleRemaining <= totalRemaining
-    ? `流式响应超过 ${Math.round(idleTimeoutMs / 1000)} 秒没有新数据`
-    : `流式响应超过 ${Math.round(totalTimeoutMs / 1000)} 秒仍未完成`
-
-  let timeout
-  try {
-    return await Promise.race([
-      reader.read(),
-      new Promise((_, reject) => {
-        timeout = setTimeout(() => reject(new Error(reason)), timeoutMs)
-      }),
-    ])
-  } finally {
-    clearTimeout(timeout)
-  }
-}
-
-const parseSseChunk = (chunk, onEvent) => {
-  let event = ''
-  const dataLines = []
-  chunk.split(/\r?\n/).forEach((line) => {
-    if (line.startsWith('event:')) event = line.slice(6).trim()
-    if (line.startsWith('data:')) dataLines.push(line.slice(5).trim())
+const getImageTask = async (auth, protocol, taskId) => {
+  const response = await request(`${auth.baseUrl}${taskEndpoint(protocol, taskId)}`, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${auth.apiKey}` },
   })
-  if (!dataLines.length) return
-  const data = dataLines.join('\n')
-  if (data === '[DONE]') return
-  onEvent(event, data)
+  return ensureImageTask(await response.json())
 }
+
+const taskEndpoint = (protocol, taskId) => {
+  const encodedTaskId = encodeURIComponent(taskId)
+  return protocol === 'gemini-v1beta' ? `/v1beta/images/tasks/${encodedTaskId}` : `/v1/images/tasks/${encodedTaskId}`
+}
+
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 const normalizeImageItems = (items) => {
   const normalized = (items || []).map((item) => ({
@@ -381,16 +322,8 @@ const normalizeImageItems = (items) => {
     url: item.url,
     mime: mimeFromFormat(item.output_format),
   })).filter((item) => item.b64 || item.url)
-  if (!normalized.length) throw new Error('接口没有返回图片数据')
+  if (!normalized.length) throw new Error('图片任务成功但未返回图片数据')
   return normalized
-}
-
-const mimeFromFormat = (format) => {
-  if (!format) return 'image/png'
-  if (format.startsWith('image/')) return format
-  if (format === 'jpg' || format === 'jpeg') return 'image/jpeg'
-  if (format === 'webp') return 'image/webp'
-  return 'image/png'
 }
 
 const imageToBlob = async (source) => {
@@ -408,6 +341,61 @@ const imageToBlob = async (source) => {
   return { blob: new Blob([buffer], { type: mimeFromExt(source) }), name: path.basename(source) }
 }
 
+const saveImages = async (items, outputDir, auth) => {
+  fs.mkdirSync(outputDir, { recursive: true })
+  const timestamp = new Date().toISOString().replace(/[:.]/g, '-')
+  const files = []
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index]
+    const image = await imageBuffer(item, auth)
+    const ext = extFromMime(image.mime)
+    const filePath = path.join(outputDir, `${timestamp}-${index + 1}.${ext}`)
+    fs.writeFileSync(filePath, image.buffer)
+    files.push(path.resolve(filePath))
+  }
+  return files
+}
+
+const imageBuffer = async (item, auth) => {
+  if (item.b64) {
+    return {
+      buffer: Buffer.from(stripDataPrefix(item.b64), 'base64'),
+      mime: item.mime || 'image/png',
+    }
+  }
+
+  const url = absoluteUrl(item.url, auth.baseUrl)
+  const headers = sameOrigin(url, auth.baseUrl) ? { Authorization: `Bearer ${auth.apiKey}` } : {}
+  const response = await request(url, { method: 'GET', headers })
+  const contentType = response.headers.get('content-type') || ''
+  return {
+    buffer: Buffer.from(await response.arrayBuffer()),
+    mime: contentType.startsWith('image/') ? contentType.split(';')[0] : item.mime || 'image/png',
+  }
+}
+
+const absoluteUrl = (value, baseUrl) => new URL(value, baseUrl).toString()
+
+const sameOrigin = (url, baseUrl) => {
+  try {
+    return new URL(url).origin === new URL(baseUrl).origin
+  } catch {
+    return false
+  }
+}
+
+const blobToBase64 = async (blob) => Buffer.from(await blob.arrayBuffer()).toString('base64')
+
+const stripDataPrefix = (value) => value.replace(/^data:image\/[^;]+;base64,/, '')
+
+const mimeFromFormat = (format) => {
+  if (!format) return 'image/png'
+  if (format.startsWith('image/')) return format
+  if (format === 'jpg' || format === 'jpeg') return 'image/jpeg'
+  if (format === 'webp') return 'image/webp'
+  return 'image/png'
+}
+
 const mimeFromExt = (filePath) => {
   const ext = path.extname(filePath).toLowerCase()
   if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg'
@@ -415,22 +403,11 @@ const mimeFromExt = (filePath) => {
   return 'image/png'
 }
 
-const saveImages = async (items, outputDir) => {
-  fs.mkdirSync(outputDir, { recursive: true })
-  const timestamp = new Date().toISOString().replace(/[:.]/g, '-')
-  const files = []
-  for (let index = 0; index < items.length; index += 1) {
-    const item = items[index]
-    const ext = item.mime.includes('jpeg') ? 'jpg' : item.mime.split('/')[1] || 'png'
-    const filePath = path.join(outputDir, `${timestamp}-${index + 1}.${ext}`)
-    const buffer = item.b64 ? Buffer.from(stripDataPrefix(item.b64), 'base64') : Buffer.from(await (await request(item.url, { method: 'GET' })).arrayBuffer())
-    fs.writeFileSync(filePath, buffer)
-    files.push(path.resolve(filePath))
-  }
-  return files
+const extFromMime = (mime) => {
+  if (mime.includes('jpeg')) return 'jpg'
+  if (mime.includes('webp')) return 'webp'
+  return 'png'
 }
-
-const stripDataPrefix = (value) => value.replace(/^data:image\/[^;]+;base64,/, '')
 
 const main = async () => {
   if (process.argv[2] === 'init') {
@@ -440,8 +417,8 @@ const main = async () => {
 
   const args = parseArgs(process.argv.slice(2))
   const auth = getAuth(args)
-  const items = args.model === 'gpt-image-2' ? await generateOpenai(args, auth) : await generateGemini(args, auth)
-  const files = await saveImages(items, args.outputDir)
+  const items = isGeminiModel(args.model) ? await generateGemini(args, auth) : await generateOpenai(args, auth)
+  const files = await saveImages(items, args.outputDir, auth)
   files.forEach((file) => console.log(file))
 }
 
