@@ -1,6 +1,8 @@
 # ImageGen Skills
 
-图片生成相关 Agent skills。
+图片生成相关 Agent skills。支持 gpt-image-2、gpt-image-2.5-flare、gpt-image-2.5-sunburst、Gemini 图片和 Grok 图片。没有裸名 `gpt-image-2.5`。默认模型仍是 `gpt-image-2`。
+
+视频请改用 `VideoGen/` 下的 `jarlessapi-videogen`。
 
 ## 目录
 
@@ -56,3 +58,4 @@ cp -R ImageGen/ClaudeCode/jarlessapi-imagegen ~/.claude/skills/
 node <installed-skill-dir>/scripts/generate.js init
 ```
 
+按需提供 `gpt-image-2 Key`、`Gemini 图片 Key`、`Grok 媒体 Key`。gpt-image-2 与 2.5 flare/sunburst 复用同一把 gpt-image-2 Key。

@@ -6,6 +6,7 @@ config.json
 
 # generated outputs
 generated-images/
+generated-videos/
 output/
 tmp/
 

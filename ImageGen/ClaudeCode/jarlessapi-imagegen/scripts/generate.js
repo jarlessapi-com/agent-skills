@@ -7,12 +7,18 @@ const readline = require('node:readline')
 
 const supportedModels = new Set([
   'gpt-image-2',
+  'gpt-image-2.5-flare',
+  'gpt-image-2.5-sunburst',
   'gemini-2.5-flash-image',
   'gemini-3.0-pro-image',
   'gemini-3.1-flash-image',
+  'grok-imagine-image-2.0',
+  'grok-imagine-image',
+  'grok-imagine-image-quality',
 ])
 const defaultBaseUrl = 'https://jarlessapi.com'
-const maxImages = 16
+const maxGptImages = 16
+const maxGrokImages = 3
 const requestTimeoutMs = 300_000
 const imageTaskTimeoutMs = 900_000
 const pollIntervalMs = 2_500
@@ -24,21 +30,23 @@ const usage = () => {
     '  node scripts/generate.js --prompt "..." [--model gpt-image-2] [--image path-or-url]',
     '',
     'Config:',
-    '  ~/.jarlessapi/config.json with {"openai_api_key":"...","gemini_api_key":"..."}',
-    '  or JARLESSAPI_OPENAI_API_KEY / JARLESSAPI_GEMINI_API_KEY env vars',
+    '  ~/.jarlessapi/config.json with openai_api_key / gemini_api_key / grok_api_key',
+    '  or JARLESSAPI_OPENAI_API_KEY / JARLESSAPI_GEMINI_API_KEY / JARLESSAPI_GROK_API_KEY',
   ].join('\n'))
 }
 
 const configPath = () => path.join(os.homedir(), '.jarlessapi', 'config.json')
 
 const isGeminiModel = (model) => model.startsWith('gemini-')
+const isGrokModel = (model) => model.startsWith('grok-')
 
 const parseArgs = (argv) => {
   const args = {
     model: 'gpt-image-2',
     size: undefined,
-    quality: 'high',
+    quality: undefined,
     resolution: '2K',
+    aspectRatio: undefined,
     images: [],
     outputDir: 'generated-images',
   }
@@ -59,6 +67,7 @@ const parseArgs = (argv) => {
     else if (key === '--size') args.size = value
     else if (key === '--quality') args.quality = value
     else if (key === '--resolution') args.resolution = value.toUpperCase()
+    else if (key === '--aspect-ratio') args.aspectRatio = value
     else if (key === '--output-dir') args.outputDir = value
     else throw new Error(`未知参数：${key}`)
     index += 1
@@ -66,8 +75,17 @@ const parseArgs = (argv) => {
 
   if (!args.prompt) throw new Error('缺少 --prompt')
   if (!supportedModels.has(args.model)) throw new Error(`不支持的模型：${args.model}`)
+  const maxImages = isGrokModel(args.model) ? maxGrokImages : maxGptImages
   if (args.images.length > maxImages) throw new Error(`参考图最多 ${maxImages} 张`)
-  if (!args.size) args.size = isGeminiModel(args.model) ? 'auto' : '1024x1024'
+  if (!args.size) {
+    if (isGeminiModel(args.model)) args.size = 'auto'
+    else if (isGrokModel(args.model)) args.size = '1K'
+    else args.size = '1024x1024'
+  }
+  if (args.quality === undefined) {
+    if (args.model === 'grok-imagine-image-2.0') args.quality = 'medium'
+    else if (!isGrokModel(args.model) && !isGeminiModel(args.model)) args.quality = 'high'
+  }
   return args
 }
 
@@ -79,14 +97,20 @@ const readConfig = () => {
 
 const getAuth = (args) => {
   const config = readConfig()
-  const isGemini = isGeminiModel(args.model)
-  const apiKey = isGemini
-    ? process.env.JARLESSAPI_GEMINI_API_KEY || config.gemini_api_key || process.env.JARLESSAPI_API_KEY || config.api_key
-    : process.env.JARLESSAPI_OPENAI_API_KEY || config.openai_api_key || process.env.JARLESSAPI_API_KEY || config.api_key
-  if (!apiKey) {
-    const keyName = isGemini ? 'gemini_api_key 或 JARLESSAPI_GEMINI_API_KEY' : 'openai_api_key 或 JARLESSAPI_OPENAI_API_KEY'
-    throw new Error(`缺少 ${keyName}，请先运行：node ${__filename} init`)
+  const fallback = process.env.JARLESSAPI_API_KEY || config.api_key
+  let apiKey
+  let keyName
+  if (isGeminiModel(args.model)) {
+    apiKey = process.env.JARLESSAPI_GEMINI_API_KEY || config.gemini_api_key || fallback
+    keyName = 'gemini_api_key 或 JARLESSAPI_GEMINI_API_KEY'
+  } else if (isGrokModel(args.model)) {
+    apiKey = process.env.JARLESSAPI_GROK_API_KEY || config.grok_api_key || fallback
+    keyName = 'grok_api_key 或 JARLESSAPI_GROK_API_KEY'
+  } else {
+    apiKey = process.env.JARLESSAPI_OPENAI_API_KEY || config.openai_api_key || fallback
+    keyName = 'openai_api_key 或 JARLESSAPI_OPENAI_API_KEY'
   }
+  if (!apiKey) throw new Error(`缺少 ${keyName}，请先运行：node ${__filename} init`)
   return { apiKey, baseUrl: defaultBaseUrl }
 }
 
@@ -123,7 +147,7 @@ const runInit = async () => {
 
   console.error(`检测到系统：${platformName}`)
   console.error(`配置文件：${filePath}`)
-  console.error('只需要提供两个 Key；留空会保留已有值。')
+  console.error('按需提供 gpt-image-2 / Gemini / Grok 媒体 Key；留空会保留已有值。')
 
   const openaiApiKey = await prompt(
     current.openai_api_key ? 'gpt-image-2 Key（已存在，回车保留）：' : 'gpt-image-2 Key：',
@@ -133,13 +157,18 @@ const runInit = async () => {
     current.gemini_api_key ? 'Gemini 图片 Key（已存在，回车保留）：' : 'Gemini 图片 Key：',
     { hidden: true, defaultValue: current.gemini_api_key || '' },
   )
+  const grokApiKey = await prompt(
+    current.grok_api_key ? 'Grok 媒体 Key（已存在，回车保留）：' : 'Grok 媒体 Key：',
+    { hidden: true, defaultValue: current.grok_api_key || '' },
+  )
 
-  if (!openaiApiKey && !geminiApiKey) throw new Error('至少需要提供一个图片生成 Key')
+  if (!openaiApiKey && !geminiApiKey && !grokApiKey) throw new Error('至少需要提供一个图片生成 Key')
 
   const nextConfig = {
     ...current,
     openai_api_key: openaiApiKey,
     gemini_api_key: geminiApiKey,
+    grok_api_key: grokApiKey,
   }
 
   fs.mkdirSync(path.dirname(filePath), { recursive: true })
@@ -181,6 +210,55 @@ const readError = async (response) => {
 const generateOpenai = async (args, auth) => {
   const task = args.images.length ? await createOpenaiEditTask(args, auth) : await createOpenaiGenerationTask(args, auth)
   return pollImageTask(auth, 'openai-images', task)
+}
+
+const generateGrok = async (args, auth) => {
+  const task = args.images.length ? await createGrokEditTask(args, auth) : await createGrokGenerationTask(args, auth)
+  return pollImageTask(auth, 'openai-images', task)
+}
+
+const grokImageBody = (args) => {
+  const body = {
+    model: args.model,
+    prompt: args.prompt,
+    response_format: 'url',
+    stream: false,
+    sub2api_async: true,
+  }
+  if (args.size && args.size !== 'auto') body.resolution = String(args.size).toLowerCase()
+  if (args.aspectRatio && args.aspectRatio !== 'auto') body.aspect_ratio = args.aspectRatio
+  if (args.quality) body.quality = args.quality
+  return body
+}
+
+const createGrokGenerationTask = async (args, auth) => {
+  console.error(`提交 Grok Images 异步文生图任务：${args.model}`)
+  const response = await request(`${auth.baseUrl}/v1/images/generations`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${auth.apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(grokImageBody(args)),
+  })
+  return ensureImageTask(await response.json())
+}
+
+const createGrokEditTask = async (args, auth) => {
+  console.error(`提交 Grok Images 异步图生图任务：${args.images.length} 张参考图`)
+  const form = new FormData()
+  const body = grokImageBody(args)
+  Object.entries(body).forEach(([key, value]) => form.append(key, String(value)))
+  const files = await Promise.all(args.images.map((item) => imageToBlob(item)))
+  files.forEach((item, index) => {
+    form.append(files.length === 1 ? 'image' : `image[${index}]`, item.blob, item.name)
+  })
+  const response = await request(`${auth.baseUrl}/v1/images/edits`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${auth.apiKey}` },
+    body: form,
+  })
+  return ensureImageTask(await response.json())
 }
 
 const createOpenaiGenerationTask = async (args, auth) => {
@@ -417,7 +495,11 @@ const main = async () => {
 
   const args = parseArgs(process.argv.slice(2))
   const auth = getAuth(args)
-  const items = isGeminiModel(args.model) ? await generateGemini(args, auth) : await generateOpenai(args, auth)
+  const items = isGeminiModel(args.model)
+    ? await generateGemini(args, auth)
+    : isGrokModel(args.model)
+      ? await generateGrok(args, auth)
+      : await generateOpenai(args, auth)
   const files = await saveImages(items, args.outputDir, auth)
   files.forEach((file) => console.log(file))
 }

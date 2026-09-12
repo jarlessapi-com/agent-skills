@@ -1,0 +1,4 @@
+interface:
+  display_name: "JarlessAPI VideoGen"
+  short_description: "通过 JarlessAPI 统一视频任务接口生成视频。"
+  default_prompt: "使用 $jarlessapi-videogen 按用户要求调用 Seedance 或 Grok 视频模型生成视频，并把结果保存到本地。"
