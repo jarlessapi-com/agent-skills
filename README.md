@@ -1,4 +1,4 @@
-# JarlessAPI Agent Skills
+# JarlessAPI Agent Skills & MCP
 
 这是 JarlessAPI/sub2api 的 Agent skill 合集仓库。仓库按能力分组，每个能力下面再区分不同 Agent 平台，方便后续继续添加音频、文档同步、后台排查等专用 skill。
 
@@ -6,6 +6,7 @@
 
 ```text
 jarlessapi-agent-skills/
+├── packages/media-mcp/    # 跨平台本地 MCP 服务
 ├── ImageGen/
 │   ├── README.md
 │   ├── codex/
@@ -30,6 +31,8 @@ AdminDebug/
 ```
 
 ## 当前能力
+
+- [Media MCP](packages/media-mcp/README.md) 提供图片和视频生成、任务查询和本地素材上传，支持能启动 stdio 的 MCP 客户端。
 
 - `ImageGen/codex/jarlessapi-imagegen`：Codex 版图片生成 skill（gpt-image-2 / 2.5 / Gemini / Grok 图）
 - `ImageGen/ClaudeCode/jarlessapi-imagegen`：Claude Code 版图片生成 skill
