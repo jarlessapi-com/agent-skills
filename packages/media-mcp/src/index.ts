@@ -2,10 +2,10 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
-import { cancel, image, status, video } from './api.js'
+import { audio, image, status, video } from './api.js'
 import { outputFile, PublicError } from './files.js'
 
-const server = new McpServer({ name: 'jarless-media', version: '0.1.0' })
+const server = new McpServer({ name: 'jarless-media', version: '0.2.0' })
 const text = z.string().trim().min(1)
 const scope = z.enum(['per-second', 'per-call']).default('per-second')
 const task_id = z.string().regex(/^[A-Za-z0-9_-]{1,160}$/)
@@ -81,6 +81,20 @@ server.registerTool(
 )
 
 server.registerTool(
+  'generate_audio',
+  {
+    description: 'Generate audio with a JarlessAPI Audio model. Use @1, @2 in the prompt to refer to optional local files in order.',
+    inputSchema: {
+      ...create,
+      reference_paths: z.array(text).max(7).optional(),
+      allowed_roots: z.array(text).optional(),
+      idempotency_key: text.max(64).optional(),
+    },
+  },
+  (args, { signal }) => result(() => audio(args, signal)),
+)
+
+server.registerTool(
   'task_status',
   {
     description:
@@ -88,7 +102,7 @@ server.registerTool(
     inputSchema: {
       ...output,
       task_id,
-      kind: z.enum(['image', 'video']).default('video'),
+      kind: z.enum(['image', 'video', 'audio']).default('video'),
       billing_scope: scope,
       wait: z.boolean().default(false),
     },
@@ -100,13 +114,5 @@ server.registerTool(
     }),
 )
 
-server.registerTool(
-  'cancel_task',
-  {
-    description: 'Cancel a pending video task at the user’s request.',
-    inputSchema: { task_id, billing_scope: scope },
-  },
-  (args, { signal }) => result(() => cancel(args.task_id, args, signal)),
-)
 
 await server.connect(new StdioServerTransport())

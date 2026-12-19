@@ -111,10 +111,13 @@ export async function outputFile(kind: string, options: Output, format = 'png') 
   const fixed = await limits(process.env.JARLESS_OUTPUT_DIR || process.env.JARLESS_ALLOWED_ROOTS)
   const root = options.output_dir ? absolute(options.output_dir) : fixed[0] || process.cwd()
   const name =
-    options.output_path || 'jarless-' + randomUUID() + '.' + (kind === 'video' ? 'mp4' : format)
+    options.output_path || 'jarless-' + randomUUID() + '.' + (kind === 'video' ? 'mp4' : kind === 'audio' ? 'mp3' : format)
   const file = absolute(name, root)
   const ext = path.extname(file).toLowerCase()
-  if (kind === 'video' ? ext !== '.mp4' : !['.jpeg', '.jpg', '.png', '.webp'].includes(ext)) {
+  if (kind === 'audio') {
+    if (!['.mp3', '.wav', '.m4a', '.mp4'].includes(ext))
+      throw new PublicError('Use .mp3, .wav, .m4a or .mp4 for audio tasks.')
+  } else if (kind === 'video' ? ext !== '.mp4' : !['.jpeg', '.jpg', '.png', '.webp'].includes(ext)) {
     throw new PublicError('Use .mp4 for videos or .png, .jpg, .jpeg, .webp for images.')
   }
   if (options.output_dir || (!fixed.length && !path.isAbsolute(name) && !/^~[\\/]/.test(name)))

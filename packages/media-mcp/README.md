@@ -13,7 +13,7 @@ npm pack
 node smoke-pack.mjs
 ```
 
-发布前，可用本机生成的压缩包测试。请将示例路径换成实际路径，并仅在自己的客户端中填写密钥。正式版发布并验证后，用户先执行 `npm install --global @jarlessapi/media-mcp@0.1.0`。
+发布前，可用本机生成的压缩包测试。请将示例路径换成实际路径，并仅在自己的客户端中填写密钥。本地 0.2.1 加入音频工具，可运行 `npm install --global ./jarlessapi-media-mcp-0.2.1.tgz` 试用。公开版 0.1.0 支持图片和视频，未提供取消工具。
 
 ```json
 {
@@ -27,16 +27,20 @@ node smoke-pack.mjs
 }
 ```
 
-Windows 上若客户端只能执行原生程序，可使用 `cmd.exe`，在参数开头加上 `"/d", "/c", "npx"`。开发时将 `JARLESS_API_BASE` 指向本机模拟服务的 HTTP 地址。省略此项会调用 https://api.jarlessapi.com，提交生成可能产生费用。
+Windows 上若客户端只能执行原生程序，可使用 `cmd.exe`，将 args 设为 `["/d", "/c", "jarless-media-mcp"]`。开发时将 `JARLESS_API_BASE` 指向本机模拟服务的 HTTP 地址。省略此项会调用 https://api.jarlessapi.com，提交生成可能产生费用。
 
 ## 使用
 
 > 允许读取 ~/Pictures，用 seedance-2.5 把 product.png 做成 5 秒视频。镜头缓慢推进，保存到 ~/Videos/product.mp4。
 
 - `generate_video` 支持纯文本、单图、首尾帧或多素材参考。默认按秒入口，按次模型传 billing_scope 为 per-call。
-- `generate_image` 通过 Images 接口异步文生图。两个工具共用一个 Key，实际可用模型由账号和分组决定。
+- `generate_image` 通过 Images 接口异步文生图。
+- `generate_audio` 支持文字生成音频，也可用 `reference_paths` 传入单张图片，或最多 1 个视频和 6 段音频。提示词应按顺序用 `@1`、`@2` 等引用每个素材。结果扩展名按返回格式确定。
 - `task_status` 查询任务。长任务请用原 task_id、kind、billing_scope、output_path 接续查询，完成后自动下载。省略输出位置时只查询状态。
-- `cancel_task` 尝试取消未完成的视频任务。
+
+三个生成工具共用 `JARLESS_API_KEY`。跨组使用时，由管理员为 Composite 分组配置图片、视频和音频路由，再选择绑定该分组的 Key。模型可用性取决于分组权限和额度。
+
+> 用 seed-audio-1.5 为 @1 中的视频生成轻松的配乐，参考文件为 ~/Videos/product.mp4，保存到 ~/Music。
 
 ## 本地访问
 
