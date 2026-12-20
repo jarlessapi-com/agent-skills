@@ -68,6 +68,9 @@ test('stdio local media workflow', async (t) => {
     args: [fileURLToPath(new URL('../dist/index.js', import.meta.url))],
     env: {
       JARLESS_API_KEY: 'fixture-key',
+      JARLESS_IMAGE_API_KEY: 'image-key',
+      JARLESS_VIDEO_API_KEY: 'video-key',
+      JARLESS_AUDIO_API_KEY: 'audio-key',
       JARLESS_API_BASE: 'http://127.0.0.1:' + api.address().port,
       JARLESS_ALLOWED_ROOTS: input,
       JARLESS_OUTPUT_DIR: output,
@@ -116,6 +119,8 @@ test('stdio local media workflow', async (t) => {
     const result = await call('generate_video', args)
     assert.equal(result.isError, undefined, JSON.stringify(result))
     assert.doesNotMatch(JSON.stringify(result), /fixture-key|signature=/)
+    assert.equal(calls[0].auth, 'Bearer video-key')
+    assert.equal(calls[1].auth, 'Bearer video-key')
     assert.match(calls[0].body, /image fixture/)
     const body = JSON.parse(calls[1].body)
     assert.ok(calls[1].token)
@@ -126,7 +131,7 @@ test('stdio local media workflow', async (t) => {
     assert.equal((await call('generate_video', args)).isError, true)
     assert.equal(calls.length, 4)
   })
-  await t.test('audio uses the same key and saves the returned format', async () => {
+  await t.test('audio uses its media key and saves the returned format', async () => {
     const audio = {
       model: 'seed-audio-1.5', prompt: 'Music inspired by @1',
       reference_paths: ['pic.png'], allowed_roots: [input],
@@ -145,6 +150,7 @@ test('stdio local media workflow', async (t) => {
     assert.equal(data.task_id, 'gen_audio')
     assert.doesNotMatch(JSON.stringify(data), /signature=|fixture-key/)
     const payload = JSON.parse(calls.at(-1).body)
+    assert.equal(calls.at(-1).auth, 'Bearer audio-key')
     assert.equal(payload.references[0].type, 'image')
     assert.equal(payload.references[0].role, 'reference')
     assert.ok(payload.out_task_id)
@@ -155,7 +161,7 @@ test('stdio local media workflow', async (t) => {
     assert.equal(await readFile(file, 'utf8'), 'audio fixture')
     assert.equal((await call('task_status', data)).isError, true)
   })
-  await t.test('one key, deferred image download and safe errors', async () => {
+  await t.test('image uses its media key, deferred download and safe errors', async () => {
     const start = await call('generate_image', {
       model: 'gpt-image-2',
       prompt: 'test',
@@ -176,6 +182,6 @@ test('stdio local media workflow', async (t) => {
     const failed = await call('task_status', { task_id: 'gen_unknown' })
     assert.equal(failed.isError, true)
     assert.doesNotMatch(failed.content[0].text, /private upstream error|fixture-key/)
-    assert.ok(calls.every((c) => c.auth === 'Bearer fixture-key'))
+    assert.ok(calls.filter((call) => call.url?.startsWith('/v1/images/')).every((call) => call.auth === 'Bearer image-key'))
   })
 })

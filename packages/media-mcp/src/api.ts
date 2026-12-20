@@ -39,14 +39,25 @@ export type Video = Options & {
   watermark?: boolean
 }
 
+const apiKeyNames: Record<Kind, string> = {
+  image: 'JARLESS_IMAGE_API_KEY',
+  video: 'JARLESS_VIDEO_API_KEY',
+  audio: 'JARLESS_AUDIO_API_KEY',
+}
+
+function apiKey(kind: Kind) {
+  const key = process.env[apiKeyNames[kind]]?.trim() || process.env.JARLESS_API_KEY?.trim()
+  if (!key) throw new PublicError(`Configure ${apiKeyNames[kind]} or JARLESS_API_KEY in the MCP client.`)
+  return key
+}
+
 const idPattern = /^[A-Za-z0-9_-]{1,160}$/
 const scope = (options: Options) => options.billing_scope || 'per-second'
 const prefix = (kind: Kind, options: Options) =>
   kind === 'audio' ? '/v1/audio/generations' : kind === 'video' ? '/v1/videos/' + scope(options) + '/tasks' : '/v1/images/tasks'
 
-async function request(path: string, signal: AbortSignal, payload?: object, idempotency?: string) {
-  const key = process.env.JARLESS_API_KEY?.trim()
-  if (!key) throw new PublicError('Configure JARLESS_API_KEY in the MCP client.')
+async function request(kind: Kind, path: string, signal: AbortSignal, payload?: object, idempotency?: string) {
+  const key = apiKey(kind)
   const url = new URL(path, base.origin)
   if (url.origin !== base.origin) throw new PublicError('Invalid API address.')
   const headers = new Headers({ Authorization: 'Bearer ' + key })
@@ -80,7 +91,7 @@ async function download(kind: Kind, path: string, task: Task, signal: AbortSigna
   // Credentials are only sent to JarlessAPI. Never follow a redirect with the key.
   let response: Response
   if (url.origin === base.origin) {
-    response = await request(url.href, signal)
+    response = await request(kind, url.href, signal)
   } else {
     if (url.protocol !== 'https:') throw new PublicError('Unsafe download URL.')
     response = await fetch(url, {
@@ -118,7 +129,7 @@ export async function status(
   const info = { task_id: id, kind, billing_scope: kind === 'video' ? scope(options) : undefined }
   try {
     while (true) {
-      const task = (await (await request(path, signal)).json()) as Task
+      const task = (await (await request(kind, path, signal)).json()) as Task
       const result = { ...info, status: task.status, progress: task.progress }
       if ((task.status === 'succeeded' || (kind === 'audio' && task.status === 'completed')) && destination) {
         const { extension, stream } = await download(kind, path, task, signal)
@@ -167,7 +178,7 @@ async function submit(
   token?: string,
 ) {
   const path = kind !== 'image' ? prefix(kind, options) : '/v1/images/generations'
-  const task = (await (await request(path, signal, body, token)).json()) as Task
+  const task = (await (await request(kind, path, signal, body, token)).json()) as Task
   const id = task.task_id || task.id
   if (!id || !idPattern.test(id))
     throw new PublicError('Missing task ID. Check task history before retrying.')
@@ -202,7 +213,7 @@ export async function audio(
   for (const [i, source] of files.entries()) {
     const form = new FormData()
     form.set('file', source.blob, source.name)
-    const { url } = (await (await request('/v1/uploads', signal, form)).json()) as { url?: string }
+    const { url } = (await (await request('audio', '/v1/uploads', signal, form)).json()) as { url?: string }
     if (typeof url !== 'string' || !url) throw new PublicError('Missing upload URL.')
     references.push({ type: types[i], role: 'reference', url: new URL(url, base.origin).href })
   }
@@ -233,7 +244,7 @@ export async function video(args: Video, signal: AbortSignal) {
   for (const source of sources) {
     const form = new FormData()
     form.set('file', source.blob, source.name)
-    const { url } = (await (await request('/v1/uploads', signal, form)).json()) as { url?: string }
+    const { url } = (await (await request('video', '/v1/uploads', signal, form)).json()) as { url?: string }
     if (typeof url !== 'string' || !url) throw new PublicError('Missing upload URL.')
     inputs.push({
       role: source.role,

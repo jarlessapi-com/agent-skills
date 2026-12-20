@@ -1,6 +1,6 @@
 {
   "name": "@jarlessapi/media-mcp",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Local image, video and audio generation with JarlessAPI over MCP stdio",
   "type": "module",
   "bin": {

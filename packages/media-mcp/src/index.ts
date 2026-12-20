@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { audio, image, status, video } from './api.js'
 import { outputFile, PublicError } from './files.js'
 
-const server = new McpServer({ name: 'jarless-media', version: '0.2.0' })
+const server = new McpServer({ name: 'jarless-media', version: '0.2.2' })
 const text = z.string().trim().min(1)
 const scope = z.enum(['per-second', 'per-call']).default('per-second')
 const task_id = z.string().regex(/^[A-Za-z0-9_-]{1,160}$/)

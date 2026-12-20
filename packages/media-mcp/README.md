@@ -1,6 +1,6 @@
 # JarlessAPI Media MCP
 
-通过本地 stdio 连接支持启动外部命令的 MCP 客户端。需要 Node.js 22.17 或更新版本和 npm。常规用户先执行一次 `npm install --global @jarlessapi/media-mcp@0.1.0`，再在 JarlessAPI 的“本地媒体 MCP”页面选择 API Key，复制相应配置并重启客户端。GitHub 仓库用于源码、手动安装和问题反馈，客户端运行时使用已安装的 npm 包。
+通过本地 stdio 连接支持启动外部命令的 MCP 客户端。需要 Node.js 22.17 或更新版本和 npm。常规用户先执行一次 `npm install --global @jarlessapi/media-mcp@0.2.2`，再把下面的环境变量交给 AI，让它写入客户端的 MCP 配置并重启客户端。GitHub 仓库用于源码、手动安装和问题反馈，客户端运行时使用已安装的 npm 包。
 
 ## 开发与验证
 
@@ -13,7 +13,7 @@ npm pack
 node smoke-pack.mjs
 ```
 
-发布前，可用本机生成的压缩包测试。请将示例路径换成实际路径，并仅在自己的客户端中填写密钥。本地 0.2.1 加入音频工具，可运行 `npm install --global ./jarlessapi-media-mcp-0.2.1.tgz` 试用。公开版 0.1.0 支持图片和视频，未提供取消工具。
+发布前，可用本机生成的压缩包测试。请将示例路径换成实际路径，并仅在自己的客户端中填写密钥。公开版 0.2.2 支持图片、视频和音频，未提供取消工具。
 
 ```json
 {
@@ -21,7 +21,11 @@ node smoke-pack.mjs
     "jarless-media": {
       "command": "jarless-media-mcp",
       "args": [],
-      "env": { "JARLESS_API_KEY": "YOUR_KEY" }
+      "env": {
+        "JARLESS_IMAGE_API_KEY": "IMAGE_GROUP_KEY",
+        "JARLESS_VIDEO_API_KEY": "VIDEO_GROUP_KEY",
+        "JARLESS_AUDIO_API_KEY": "AUDIO_GROUP_KEY"
+      }
     }
   }
 }
@@ -38,7 +42,7 @@ Windows 上若客户端只能执行原生程序，可使用 `cmd.exe`，将 args
 - `generate_audio` 支持文字生成音频，也可用 `reference_paths` 传入单张图片，或最多 1 个视频和 6 段音频。提示词应按顺序用 `@1`、`@2` 等引用每个素材。结果扩展名按返回格式确定。
 - `task_status` 查询任务。长任务请用原 task_id、kind、billing_scope、output_path 接续查询，完成后自动下载。省略输出位置时只查询状态。
 
-三个生成工具共用 `JARLESS_API_KEY`。跨组使用时，由管理员为 Composite 分组配置图片、视频和音频路由，再选择绑定该分组的 Key。模型可用性取决于分组权限和额度。
+图片、视频和音频可以分别使用不同分组的 Key。工具按媒体类型选择 `JARLESS_IMAGE_API_KEY`、`JARLESS_VIDEO_API_KEY` 或 `JARLESS_AUDIO_API_KEY`。只配置 `JARLESS_API_KEY` 时，三个工具继续共用这一把 Key。模型可用性取决于对应分组的权限、模型配置和额度。
 
 > 用 seed-audio-1.5 为 @1 中的视频生成轻松的配乐，参考文件为 ~/Videos/product.mp4，保存到 ~/Music。
 
